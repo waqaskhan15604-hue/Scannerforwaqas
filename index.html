@@ -1,0 +1,376 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crypto Arbitrage Scanner</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b1020;color:#edf2ff;font-family:Arial,sans-serif}
+header{padding:20px;background:#121b30;border-bottom:1px solid #263653}
+h1{font-size:23px;margin:0 0 8px}
+small,.muted{color:#91a4c5}
+main{padding:14px;max-width:1100px;margin:auto}
+.panel{background:#121b30;padding:15px;border:1px solid #263653;border-radius:12px;margin-bottom:14px}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+.stat{background:#1b2942;padding:13px;border-radius:9px}
+.stat b{display:block;font-size:23px;margin-top:7px}
+.controls{display:flex;gap:9px;flex-wrap:wrap;align-items:center}
+input,select,button{padding:12px;border-radius:8px;border:1px solid #354866;background:#1b2942;color:white;font-size:14px}
+button{background:#1769d2;border:0;font-weight:bold}
+button.stop{background:#9b3544}
+table{width:100%;border-collapse:collapse;min-width:780px}
+th,td{text-align:left;padding:12px 9px;border-bottom:1px solid #293751;font-size:13px}
+th{color:#9db1d2}
+.tablewrap{overflow-x:auto}
+.green{color:#45e0a0;font-weight:bold}
+.red{color:#ff7777}
+.badge{padding:4px 7px;border-radius:5px;background:#243b59;font-size:11px}
+#status{margin-top:12px;color:#a9c5e9}
+.notice{font-size:12px;line-height:1.6;color:#a9bad5}
+a{color:#78b7ff}
+footer{padding:20px;text-align:center;color:#8497b7;font-size:12px}
+</style>
+</head>
+<body>
+<header>
+<h1>⚡ Crypto Arbitrage Scanner</h1>
+<small>Binance · Bitget · MEXC | Real public market data</small>
+</header>
+<main>
+<div class="panel">
+<div class="stats">
+<div class="stat">Markets scanned<b id="markets">0</b></div>
+<div class="stat">Opportunities<b id="found">0</b></div>
+<div class="stat">Best net spread<b id="best">0.00%</b></div>
+<div class="stat">Last update<b id="updated">--</b></div>
+</div>
+</div>
+
+<div class="panel">
+<h3>Scanner settings</h3>
+<div class="controls">
+<label>Trade size (USDT)<br>
+<input id="amount" type="number" value="100" min="10" max="10000">
+</label>
+<label>Minimum net spread %<br>
+<input id="minimum" type="number" value="1" step=".1">
+</label>
+<label>Maximum net spread %<br>
+<input id="maximum" type="number" value="5" step=".1">
+</label>
+<label>Fee per side %<br>
+<input id="fee" type="number" value="0.10" step=".01">
+</label>
+</div>
+<br>
+<div class="controls">
+<button id="start">▶ Start scanning</button>
+<button id="stop" class="stop">■ Stop</button>
+<button id="refresh">↻ Scan now</button>
+</div>
+<div id="status">Ready. Press Start scanning.</div>
+</div>
+
+<div class="panel">
+<h3>Live arbitrage opportunities</h3>
+<div class="notice">
+Results are calculated using order-book depth for the selected trade size. Net spread deducts estimated trading fees, but does not deduct unknown withdrawal costs, network fees or transfer delays.
+</div>
+<br>
+<div class="tablewrap">
+<table>
+<thead>
+<tr>
+<th>Coin</th>
+<th>Buy at</th>
+<th>Sell at</th>
+<th>Buy price</th>
+<th>Sell price</th>
+<th>Net spread</th>
+<th>Net profit</th>
+<th>Liquidity</th>
+</tr>
+</thead>
+<tbody id="results">
+<tr><td colspan="8">Waiting for live market data...</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+
+<div class="panel">
+<h3>Exchange connection status</h3>
+<div id="connections" class="notice">
+Not connected yet.
+</div>
+</div>
+
+<div class="panel">
+<h3>Withdrawal and transfer checks</h3>
+<p class="notice">
+This scanner does not claim that a withdrawal network is available just because two exchanges list the same coin. Check deposit and withdrawal status, matching network names, minimum withdrawals, withdrawal fees and confirmations on both exchanges before trading. These checks require exchange-specific account or wallet information and are not verified by this public-data scanner.
+</p>
+</div>
+
+<div class="panel">
+<h3>Exchange trading links</h3>
+<p><a href="https://www.binance.com/en/trade" target="_blank">Open Binance</a></p>
+<p><a href="https://www.bitget.com/spot" target="_blank">Open Bitget</a></p>
+<p><a href="https://www.mexc.com/exchange" target="_blank">Open MEXC</a></p>
+</div>
+</main>
+<footer>Market data only · No automatic trading · Verify all trades before execution</footer>
+
+<script>
+const EXCHANGES = {
+ Binance: {
+  ticker: "https://data-api.binance.vision/api/v3/ticker/bookTicker",
+  book: s => "https://data-api.binance.vision/api/v3/depth?symbol="+s+"&limit=100",
+  parse: d => d
+ },
+ Bitget: {
+  ticker: "https://api.bitget.com/api/v3/market/tickers?category=SPOT",
+  book: s => "https://api.bitget.com/api/v3/market/orderbook?category=SPOT&symbol="+s+"&limit=100",
+  parse: d => d.data
+ },
+ MEXC: {
+  ticker: "https://api.mexc.com/api/v3/ticker/bookTicker",
+  book: s => "https://api.mexc.com/api/v3/depth?symbol="+s+"&limit=100",
+  parse: d => d
+ }
+};
+
+let running=false;
+let busy=false;
+let timer=null;
+let lastResults=[];
+const $ = id => document.getElementById(id);
+
+async function getJSON(url){
+ const controller=new AbortController();
+ const timeout=setTimeout(()=>controller.abort(),12000);
+ try{
+  const r=await fetch(url,{signal:controller.signal,cache:"no-store"});
+  if(!r.ok) throw Error("HTTP "+r.status);
+  return await r.json();
+ }finally{clearTimeout(timeout)}
+}
+
+function normalize(exchange,raw){
+ const out=new Map();
+ if(!Array.isArray(raw)) throw Error("Unexpected ticker response");
+ for(const x of raw){
+  const s=String(x.symbol||"").toUpperCase();
+  const bid=Number(x.bidPrice||x.bidPr||0);
+  const ask=Number(x.askPrice||x.askPr||0);
+  const bidQty=Number(x.bidQty||x.bidSz||0);
+  const askQty=Number(x.askQty||x.askSz||0);
+  if(!s.endsWith("USDT") || !(bid>0 && ask>0)) continue;
+  if(s.length>35) continue;
+  out.set(s,{symbol:s,bid,ask,bidQty,askQty});
+ }
+ return out;
+}
+
+async function loadTickers(){
+ const data={};
+ const errors=[];
+ await Promise.all(Object.entries(EXCHANGES).map(async ([name,api])=>{
+  try{
+   const json=await getJSON(api.ticker);
+   data[name]=normalize(name,api.parse(json));
+   errors.push(name+": connected ("+data[name].size+" pairs)");
+  }catch(e){
+   data[name]=new Map();
+   errors.push(name+": ERROR - "+e.message);
+  }
+ }));
+ $("connections").innerHTML=errors.map(x=>
+  "<div>"+escapeHTML(x)+"</div>").join("");
+ return data;
+}
+
+function escapeHTML(s){
+ return String(s).replace(/[&<>"']/g,c=>({
+ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+ })[c]);
+}
+
+function getCandidates(data){
+ const names=Object.keys(EXCHANGES);
+ const candidates=[];
+ const symbols=new Set(names.flatMap(n=>[...data[n].keys()]));
+ $("markets").textContent=symbols.size.toLocaleString();
+
+ for(const symbol of symbols){
+  for(const buy of names){
+   for(const sell of names){
+    if(buy===sell) continue;
+    const b=data[buy].get(symbol);
+    const s=data[sell].get(symbol);
+    if(!b||!s) continue;
+    const gross=(s.bid-b.ask)/b.ask*100;
+    if(gross<=0) continue;
+    candidates.push({symbol,buy,sell,gross});
+   }
+  }
+ }
+ return candidates.sort((a,b)=>b.gross-a.gross).slice(0,24);
+}
+
+function normalizeBook(exchange,d){
+ let asks,bids;
+ if(exchange==="Binance"||exchange==="MEXC"){
+  asks=d.asks;bids=d.bids;
+ }else{
+  const book=d.data||d;
+  asks=book.a;bids=book.b;
+ }
+ if(!Array.isArray(asks)||!Array.isArray(bids)) throw Error("Invalid order book");
+ return {
+  asks:asks.map(x=>[Number(x[0]),Number(x[1])]).filter(x=>x[0]>0&&x[1]>0),
+  bids:bids.map(x=>[Number(x[0]),Number(x[1])]).filter(x=>x[0]>0&&x[1]>0)
+ };
+}
+
+// Simulate a market buy with a quote-currency budget.
+function simulateBuy(asks,budget){
+ let spent=0,quantity=0;
+ for(const [price,qty] of asks){
+  const cost=price*qty;
+  const use=Math.min(budget-spent,cost);
+  if(use<=0) break;
+  spent+=use;
+  quantity+=use/price;
+  if(spent>=budget*0.999999) break;
+ }
+ return {spent,quantity,complete:spent>=budget*0.999};
+}
+
+// Simulate selling the acquired base quantity.
+function simulateSell(bids,quantity){
+ let sold=0,received=0;
+ for(const [price,qty] of bids){
+  const use=Math.min(quantity-sold,qty);
+  if(use<=0) break;
+  sold+=use;
+  received+=use*price;
+  if(sold>=quantity*0.999999) break;
+ }
+ return {sold,received,complete:sold>=quantity*0.999};
+}
+
+async function evaluate(c,amount,fee){
+ const [buyRaw,sellRaw]=await Promise.all([
+  getJSON(EXCHANGES[c.buy].book(c.symbol)),
+  getJSON(EXCHANGES[c.sell].book(c.symbol))
+ ]);
+ const buyBook=normalizeBook(c.buy,buyRaw);
+ const sellBook=normalizeBook(c.sell,sellRaw);
+
+ const purchase=simulateBuy(buyBook.asks,amount);
+ if(!purchase.complete||purchase.quantity<=0) return null;
+
+ const sale=simulateSell(sellBook.bids,purchase.quantity);
+ if(!sale.complete) return null;
+
+ const buyFee=purchase.spent*fee/100;
+ const sellFee=sale.received*fee/100;
+ const profit=sale.received-sellFee-purchase.spent-buyFee;
+ const net=profit/purchase.spent*100;
+
+ return {
+  ...c,
+  buyPrice:purchase.spent/purchase.quantity,
+  sellPrice:sale.received/sale.sold,
+  profit,
+  net,
+  liquidity:purchase.spent
+ };
+}
+
+function render(rows){
+ lastResults=rows;
+ const min=Number($("minimum").value);
+ const max=Number($("maximum").value);
+ const visible=rows.filter(x=>x.net>=min&&x.net<=max);
+ $("found").textContent=visible.length;
+ $("best").textContent=(rows.length?Math.max(...rows.map(x=>x.net)):0).toFixed(2)+"%";
+
+ if(!visible.length){
+  $("results").innerHTML='<tr><td colspan="8">No qualifying opportunities found. This is normal when markets are efficient.</td></tr>';
+  return;
+ }
+ $("results").innerHTML=visible.map(x=>`
+ <tr>
+ <td><b>${escapeHTML(x.symbol)}</b></td>
+ <td>${escapeHTML(x.buy)}</td>
+ <td>${escapeHTML(x.sell)}</td>
+ <td>${x.buyPrice.toPrecision(7)}</td>
+ <td>${x.sellPrice.toPrecision(7)}</td>
+ <td class="${x.net>0?'green':'red'}">${x.net.toFixed(3)}%</td>
+ <td class="${x.profit>0?'green':'red'}">${x.profit.toFixed(4)} USDT</td>
+ <td>${x.liquidity.toFixed(2)} USDT</td>
+ </tr>`).join("");
+}
+
+async function scan(){
+ if(busy) return;
+ busy=true;
+ $("status").textContent="Loading live exchange markets...";
+ try{
+  const data=await loadTickers();
+  const candidates=getCandidates(data);
+  if(!candidates.length){
+   render([]);
+   throw Error("No common USDT pairs. Check exchange connections.");
+  }
+
+  $("status").textContent="Checking order books for "+candidates.length+" candidate routes...";
+  const amount=Number($("amount").value);
+  const fee=Number($("fee").value);
+  if(!(amount>0&&fee>=0)) throw Error("Check your trade size and fee settings.");
+
+  const rows=[];
+  for(let i=0;i<candidates.length;i+=3){
+   if(!running && i>0) break;
+   const batch=candidates.slice(i,i+3);
+   const results=await Promise.all(batch.map(async c=>{
+    try{return await evaluate(c,amount,fee)}
+    catch(e){return null}
+   }));
+   rows.push(...results.filter(Boolean));
+   render(rows.sort((a,b)=>b.net-a.net));
+  }
+  $("updated").textContent=new Date().toLocaleTimeString();
+  $("status").textContent="Scan complete. Checked "+candidates.length+" candidate routes. "+rows.length+" had sufficient order-book depth.";
+ }catch(e){
+  $("status").textContent="Scanner error: "+e.message;
+ }finally{
+  busy=false;
+ }
+}
+
+function start(){
+ if(running) return;
+ running=true;
+ $("status").textContent="Automatic scanning started.";
+ scan();
+ timer=setInterval(()=>scan(),30000);
+}
+function stop(){
+ running=false;
+ clearInterval(timer);
+ $("status").textContent="Automatic scanning stopped.";
+}
+$("start").onclick=start;
+$("stop").onclick=stop;
+$("refresh").onclick=scan;
+$("minimum").onchange=()=>render(lastResults);
+$("maximum").onchange=()=>render(lastResults);
+
+</script>
+</body>
+</html>
